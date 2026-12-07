@@ -8,8 +8,8 @@ import mediapipe as mp
 
 
 class HandTracking:
-    def __init__(self, max_hands=2, detection_confidence=0.5,
-                 tracking_confidence=0.5, model_complexity=1,
+    def __init__(self, max_hands=2, detection_confidence=0.7,
+                 tracking_confidence=0.6, model_complexity=1,
                  processing_scale=1.0):
         """Track hands, optionally using smaller frames to improve speed.
 
@@ -21,6 +21,8 @@ class HandTracking:
 
         self.processing_scale = processing_scale
         self.processing_ms = 0.0
+        if not hasattr(mp, 'solutions'):
+            raise RuntimeError('Use Python 3.12 with mediapipe==0.10.21 (legacy Solutions API).')
         self.hand_api = mp.solutions.hands
         self.drawing = mp.solutions.drawing_utils
         self.tracker = self.hand_api.Hands(
@@ -165,3 +167,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

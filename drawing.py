@@ -59,7 +59,8 @@ class Drawing:
 
         # Draw a roughly closed shape and lift your finger to straighten it.
         # Press T in main.py to turn this on or off.
-        self.auto_shapes = True
+        self.auto_shapes = False
+        self.direct_tracking = True
         self.last_shape = None
         self.shape_feedback = None
         self._shape_points = []
@@ -728,7 +729,26 @@ class Drawing:
         self.last_shape = name
         self.shape_feedback = None
 
+    def _direct_stroke(self, point, mode):
+        """Draw directly between consecutive measured positions, like Git."""
+        point = tuple(float(v) for v in point)
+        if mode != self.previous_mode:
+            self.stop()
+        start = self.previous if self.previous is not None else point
+        if mode == 'draw' and self.auto_shapes:
+            if self._shape_before is None:
+                self._shape_before = (self.ink.copy(), self.ink_mask.copy())
+                self._shape_style = (tuple(self.color), int(self.brush_size))
+                self._shape_points = []
+            self._shape_points.append(point)
+        for layer, color, thickness in self._targets(mode):
+            self._stroke_line(layer, start, point, color, thickness)
+        self.previous, self.previous_mode = point, mode
+
     def stroke(self, point, mode):
+        if self.direct_tracking and mode in ('draw', 'highlight'):
+            self._direct_stroke(point, mode)
+            return
 
         # Shape detection uses real fingertip positions. The smoothed pen can
         # trail behind your hand, leaving a visually closed circle looking
