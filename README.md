@@ -7,6 +7,27 @@ This version adds a blackboard canvas, drawing, a transparent yellow highlighter
 an area eraser, and a gesture that clears the entire board. The original webcam
 hand-tracking demo is still available in `hand_tracking.py`.
 
+
+Milestone 1
+
+We set up the GitHub repository and chose Python for the project. We divided the code into separate files for the main program, hand tracking, gesture recognition, and drawing. We created the basic program structure with function names and comments explaining their purpose. We also organized the project timeline and assigned tasks to team members.
+
+Milestone 2
+
+We started working on hand tracking through the webcam and creating functions to recognize gestures. This provided the starting point for controlling the drawing tools through hand movements. We also updated the documentation to explain how the modules would work together.
+
+Milestone 3
+
+We connected gesture recognition to the drawing functions so users could draw using hand movements. We began testing the modules together and checking basic gestures for accuracy and responsiveness. During testing, we noticed that lighting conditions and certain hand movements affected tracking accuracy.
+
+Milestone 4
+
+We focused on making drawing smoother and reducing sudden jumps in hand tracking. We added adjustable smoothing, improved gesture detection, and worked on keeping the same hand selected when multiple hands appeared on the screen. We updated the README with setup instructions, drawing, highlighting, erasing, automatic shapes, and current limitations. We also wrote a usability test plan and demonstrated the latest features.
+
+Later Addition: Voice Assistance
+
+After the work described in the status reports, we added voice assistance so users could change colors, switch drawing modes, and clear the screen by speaking. This reduced the number of gestures users needed to remember. The clear screen command required confirmation to help prevent accidentally deleting their work. We also added voice setup instructions and commands to the README.
+
 ## Install and run on Mac
 
 Use Python 3.9-3.12 (Python 3.11 recommended) and a webcam. Open this project
