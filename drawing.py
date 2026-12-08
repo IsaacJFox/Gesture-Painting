@@ -9,85 +9,76 @@ import cv2
 import numpy as np
 
 
+# Handle the drawing, erasing, highlighting, and shape correction.
 class Drawing:
 
-    # Intentionally forgiving: a sketch can be uneven or partly open.
-    # Press T in main.py to turn shape correction off for pure freehand work.
+    # Settings for detecting rough shapes. Press T to toggle shape correction.
     SHAPE_MIN_SIZE = 24
     SHAPE_CLOSURE_RATIO = 0.78
 
-    # Smoothing tuning. Two stages: a One Euro style filter, then an optional
-    # "string" stabilizer on top of it (off by default).
-    # More smoothing always means more lag, and a pen that trails your finger
-    # invites wobble of its own, so change one knob at a time.
-    #   Line is shaky/jittery   -> lower MIN_CUTOFF a little (0.8 -> 0.6)
-    #   Pen lags behind finger  -> raise MIN_CUTOFF or BETA
+    # Smoothing settings: lower MIN_CUTOFF reduces shaking; higher MIN_CUTOFF or BETA reduces lag.
     MIN_CUTOFF = 0.8
     BETA = 0.004
     JUMP_LIMIT = 180
 
-    # The pen only moves once your (filtered) fingertip is more than this
-    # many pixels away from it, then it is pulled along at that distance.
-    # Wobble smaller than this never reaches the canvas.
-    # 0 = off. Try 3 to 5 for a stronger dead zone (adds a little lag).
+    # Ignore small pen movements. Set to 0 to turn this off.
     STRING_LENGTH = 0.0
 
-    # Spike gate: a one-frame tracker glitch (the point leaps away and comes
-    # straight back) is dropped instead of being drawn. A move is suspicious
-    # when it is farther than GATE_BASE + GATE_SPEED * (expected travel).
-    # GATE_BASE = 0 turns the gate off.
+    # Ignore sudden tracking glitches. Set GATE_BASE to 0 to disable this.
     GATE_BASE = 40.0
     GATE_SPEED = 2.5
 
-    # Sub-pixel precision bits used when drawing.
+    # Precision used when drawing lines.
     SHIFT = 4
 
-    # Approximate pixel spacing between samples along a curve.
+    # Spacing between points on a curve.
     CURVE_STEP = 3.0
 
+    # Set up the drawing layers and default settings.
     def __init__(self, width=1280, height=720):
 
+        # Create separate layers for ink and highlights.
         self.ink = np.zeros((height, width, 3), dtype=np.uint8)
         self.ink_mask = np.zeros((height, width), dtype=np.uint8)
         self.highlight_mask = np.zeros((height, width), dtype=np.uint8)
 
-        # Solid highlight color (BGR), blended in by render().
+        # Yellow color used for highlighting (BGR).
         self._tint = np.full((height, width, 3), (0, 255, 255), dtype=np.uint8)
 
         self.color = (255, 255, 255)
         self.brush_size = 8
 
-        # Draw a roughly closed shape and lift your finger to straighten it.
-        # Press T in main.py to turn this on or off.
-        self.auto_shapes = True
+        # Settings for automatic shape correction and direct tracking.
+        self.auto_shapes = False
+        self.direct_tracking = True
         self.last_shape = None
         self.shape_feedback = None
         self._shape_points = []
         self._shape_before = None
         self._shape_style = None
 
-        # Keep the original 50px eraser by default. The main program can
-        # change this later (for example, from the distance between fingers).
+        # Default eraser radius in pixels.
         self.eraser_radius = 50
         self._previous_eraser_radius = None
 
         self.previous = None
         self.previous_mode = None
 
+        # Store the previous positions used for smoothing.
         self._filtered_position = None
         self._filtered_velocity = (0.0, 0.0)
         self._previous_raw = None
         self._previous_time = 0.0
         self._pen = None
 
-        # Spike gate state: a suspicious point waiting for confirmation, and
-        # a count of glitches dropped so far (shown in the debug view).
+        # Keep track of possible tracking glitches.
         self._pending = None
         self.spikes = 0
 
-        # (last midpoint, last point) of the stroke being drawn.
+        # Store the last midpoint and point of the stroke.
         self._curve = None
 
+    # Finish the current stroke and reset the tracking data.
     def stop(self):
 
         self._finish_stroke()
@@ -123,16 +114,15 @@ class Drawing:
                 self._pending = None
 
                 if far:
-                    # Still far away, so the earlier point was real movement.
+                    # The next frame confirms the movement.
                     self._filter_step(pending_x, pending_y, pending_time)
 
                 else:
-                    # It leapt away and came straight back: a glitch. Drop it.
+                    # Ignore the point if it was a tracking glitch.
                     self.spikes += 1
 
             elif far:
-                # Suspicious jump: hold the pen still and wait one frame to
-                # see whether the next point confirms it.
+                # Wait one frame before accepting a sudden jump.
                 self._pending = (x, y, now)
                 return self._pen
 
@@ -203,8 +193,7 @@ class Drawing:
             self._previous_raw = (x, y)
             self._previous_time = now
 
-        # String stabilizer: the pen trails the filtered fingertip on a
-        # short string, so small wobbles are ignored completely.
+        # Ignore small movements using the string stabilizer.
         fx, fy = self._filtered_position
         pen_x, pen_y = self._pen
 
@@ -228,7 +217,7 @@ class Drawing:
 
         cv2.line(layer, pa, pb, color, thickness, cv2.LINE_AA, self.SHIFT)
 
-        # Round join so corners between segments stay smooth.
+        # Keep the ends of lines round and smooth.
         cv2.circle(
             layer,
             pb,
@@ -293,6 +282,7 @@ class Drawing:
 
         self._curve = None
 
+    # Find the distance between two points.
     @staticmethod
     def _point_gap(a, b):
         return math.hypot(a[0] - b[0], a[1] - b[1])
@@ -344,6 +334,7 @@ class Drawing:
             unique.pop()
         return unique
 
+    # Calculate the area of a polygon.
     @staticmethod
     def _polygon_area(points):
         return abs(sum(
@@ -390,8 +381,7 @@ class Drawing:
         if len(points) < 8:
             return None
 
-        # A least-squares circle fit is much less sensitive to where the user
-        # started/stopped than requiring the first and last points to meet.
+        # Fit a circle without requiring the ends to meet.
         coords = np.asarray(points, dtype=np.float64)
         xs, ys = coords[:, 0], coords[:, 1]
         if min(np.ptp(xs), np.ptp(ys)) < cls.SHAPE_MIN_SIZE:
@@ -412,8 +402,7 @@ class Drawing:
         gaps.append(angles[0] + 2 * math.pi - angles[-1])
         covered_degrees = math.degrees(2 * math.pi - max(gaps))
 
-        # Just over half of a clear circle is enough; the fitting error
-        # stops ordinary bends from turning into circles.
+        # Check that enough of the circle was drawn and the fit is close.
         if covered_degrees >= 190 and relative_error <= 0.095:
             return 'circle', (float(cx), float(cy), float(radius))
         return None
@@ -465,7 +454,7 @@ class Drawing:
         if path_length < span * 1.28:
             return None
 
-        # Try orientations in 5-degree steps. This also handles rotated boxes.
+        # Check different angles to find rotated rectangles.
         best = None
         for degrees in range(0, 90, 5):
             angle = math.radians(degrees)
@@ -524,7 +513,7 @@ class Drawing:
         if area < 0.16 * (max(xs) - min(xs)) * (max(ys) - min(ys)):
             return None
 
-        # Reject arbitrary scribbles inside a triangular bounding outline.
+        # Make sure the points follow the triangle's edges.
         def segment_gap(p, a, b):
             dx, dy = b[0] - a[0], b[1] - a[1]
             denom = dx * dx + dy * dy
@@ -561,14 +550,11 @@ class Drawing:
         diagonal = math.hypot(width, height)
         travel = sum(cls._point_gap(a, b)
                      for a, b in zip(points, points[1:]))
-        # A repeated back-and-forth scribble can simplify into three corners.
-        # Reject those without requiring a neatly drawn shape.
+        # Ignore strokes that go back and forth too much.
         if travel > diagonal * 8:
             return None
 
-        # Recognize approximate circular arcs without needing closure first.
-        # Smooth only the outline used for deciding its shape. The original
-        # drawing still uses the existing pen-stabilizer unchanged.
+        # Smooth the points used for shape detection only.
         sample_points = cls._smooth_shape_points(points)
 
         circle = cls._loose_circle(sample_points)
@@ -583,9 +569,7 @@ class Drawing:
         if triangle is not None:
             return triangle
 
-        # Try possible finishing points from newest to oldest. If the hand
-        # curls inward after completing a circle, the full path may fail, but
-        # the outline just before the curl can still be recognized.
+        # Check earlier endpoints in case extra movement was recorded.
         limit = max(55, min(240, diagonal * cls.SHAPE_CLOSURE_RATIO))
         stride = max(1, len(points) // 120)
         for end in range(len(points) - 1, max(7, len(points) // 2), -stride):
@@ -609,7 +593,7 @@ class Drawing:
         diagonal = math.hypot(width, height)
         travel = sum(cls._point_gap(a, b) for a, b in zip(points, points[1:]))
 
-        # Open lines and unrelated scribbles should never turn into shapes.
+        # Ignore open lines and scribbles that are too long or short.
         if (travel < diagonal * 1.30
                 or travel > diagonal * 8.0):
             return None
@@ -624,7 +608,7 @@ class Drawing:
             return None
 
         if count == 3:
-            # Make the sides of a rough triangle equal, maintaining rotation.
+            # Make the triangle sides equal while keeping its rotation.
             cx = sum(p[0] for p in corners) / 3
             cy = sum(p[1] for p in corners) / 3
             radius = sum(math.hypot(p[0] - cx, p[1] - cy) for p in corners) / 3
@@ -637,7 +621,7 @@ class Drawing:
             return 'triangle', vertices
 
         if count == 4:
-            # Only straighten a quadrilateral if its corners resemble 90 deg.
+            # Check that the four corners are close to right angles.
             for i, p in enumerate(corners):
                 prev, nxt = corners[i - 1], corners[(i + 1) % 4]
                 u = (prev[0] - p[0], prev[1] - p[1])
@@ -665,7 +649,7 @@ class Drawing:
             ]
             return ('square' if is_square else 'rectangle'), vertices
 
-        # A roughly round closed stroke becomes a perfect circle.
+        # Check whether the outline is round enough to be a circle.
         perimeter = sum(cls._point_gap(a, b)
                         for a, b in zip(corners, corners[1:] + corners[:1]))
         circularity = 4 * math.pi * area / max(perimeter * perimeter, 1)
@@ -676,8 +660,7 @@ class Drawing:
             math.sqrt(sum((r - mean_radius) ** 2 for r in radii) / len(radii))
             / max(mean_radius, 1)
         )
-        # A wobbly square can have many apparent corners, but the varying
-        # distance to its center distinguishes it from a round circle.
+        # Use the distance from the center to help tell circles and squares apart.
         if (0.78 <= width / height <= 1.28
                 and circularity >= 0.75
                 and radius_variation < 0.085):
@@ -695,8 +678,7 @@ class Drawing:
             return
         match = self._recognize_shape(points)
         if match is None:
-            # Give visible feedback when a sizable loop was attempted. Short
-            # handwriting strokes and normal lines remain silent.
+            # Show feedback if a larger shape could not be recognized.
             if len(points) >= 12:
                 width = max(p[0] for p in points) - min(p[0] for p in points)
                 height = max(p[1] for p in points) - min(p[1] for p in points)
@@ -728,11 +710,30 @@ class Drawing:
         self.last_shape = name
         self.shape_feedback = None
 
-    def stroke(self, point, mode):
+    def _direct_stroke(self, point, mode):
+        """Draw directly between consecutive measured positions, like Git."""
+        point = tuple(float(v) for v in point)
+        # Start a new stroke when the mode changes.
+        if mode != self.previous_mode:
+            self.stop()
+        start = self.previous if self.previous is not None else point
+        if mode == 'draw' and self.auto_shapes:
+            if self._shape_before is None:
+                self._shape_before = (self.ink.copy(), self.ink_mask.copy())
+                self._shape_style = (tuple(self.color), int(self.brush_size))
+                self._shape_points = []
+            self._shape_points.append(point)
+        for layer, color, thickness in self._targets(mode):
+            self._stroke_line(layer, start, point, color, thickness)
+        self.previous, self.previous_mode = point, mode
 
-        # Shape detection uses real fingertip positions. The smoothed pen can
-        # trail behind your hand, leaving a visually closed circle looking
-        # open to the recognizer when you lift your finger.
+    # Draw, highlight, or erase based on the current mode.
+    def stroke(self, point, mode):
+        if self.direct_tracking and mode in ('draw', 'highlight'):
+            self._direct_stroke(point, mode)
+            return
+
+        # Use the actual fingertip position for shape detection.
         raw_point = (float(point[0]), float(point[1]))
 
         if mode != self.previous_mode:
@@ -765,8 +766,7 @@ class Drawing:
                 self._finish_shape()
 
                 if mode == 'draw' and self.auto_shapes:
-                    # Keep a snapshot of only the ink layers so the rough
-                    # stroke can be replaced without erasing earlier work.
+                    # Save the ink layers so earlier drawings are not removed.
                     self._shape_before = (self.ink.copy(), self.ink_mask.copy())
                     self._shape_style = (tuple(self.color), int(self.brush_size))
                     self._shape_points = [raw_point]
@@ -780,7 +780,7 @@ class Drawing:
 
                 if (mode == 'draw' and self._shape_before is not None
                         and self._pending is None):
-                    # Ignore raw one-frame jumps rejected by the spike gate.
+                    # Skip points that may be tracking glitches.
                     self._shape_points.append(raw_point)
 
                 midpoint, last = self._curve
@@ -790,12 +790,12 @@ class Drawing:
                     (last[1] + point[1]) / 2,
                 )
 
-                # Curve through the midpoints, using the raw points as
-                # control points. This rounds off corners between frames.
+                # Draw a smooth curve between the midpoints.
                 self._draw_curve(mode, midpoint, last, new_midpoint)
 
                 self._curve = (new_midpoint, point)
 
+        # Erase ink and highlights along the eraser path.
         elif mode == 'erase':
 
             s = point if new_stroke else start
@@ -808,8 +808,7 @@ class Drawing:
                 radius if new_stroke or self._previous_eraser_radius is None
                 else self._previous_eraser_radius
             )
-            # Follow the reference's continuous eraser idea: bridge the old
-            # and new eraser locations even if the radius changes mid-stroke.
+            # Connect eraser positions even when the radius changes.
             bridge_width = 2 * max(previous_radius, radius)
 
             for layer in (
@@ -830,12 +829,12 @@ class Drawing:
         self.previous = point
         self.previous_mode = mode
 
+    # Clear all drawing and highlight layers.
     def clearCanvas(self):
 
         self._curve = None
 
-        # Clearing must discard the in-progress shape snapshot, otherwise
-        # stop() could restore ink that was just cleared.
+        # Remove saved shape data so cleared ink cannot come back.
         self._shape_points = []
         self._shape_before = None
         self._shape_style = None
@@ -855,7 +854,7 @@ class Drawing:
         """
 
         if background is None:
-            # Ink is already stored pre-blended against black.
+            # Copy the ink for the black canvas.
             base = self.ink.copy()
 
         else:
@@ -866,7 +865,7 @@ class Drawing:
             base = cv2.multiply(background, keep, scale=1 / 255)
             base = cv2.add(base, self.ink)
 
-        # Highlight: blend a translucent tint where the highlight mask is set.
+        # Blend the yellow highlight over the drawing.
         if cv2.countNonZero(self.highlight_mask):
 
             amount = cv2.convertScaleAbs(self.highlight_mask, alpha=0.35)
@@ -881,6 +880,7 @@ class Drawing:
 
         return base
 
+    # Save the drawing as a PNG file.
     def saveDrawing(self, background=None):
 
         folder = Path(__file__).resolve().parent / 'saved_drawings'
@@ -896,5 +896,4 @@ class Drawing:
             raise OSError('Could not save drawing')
 
         return path
-
 

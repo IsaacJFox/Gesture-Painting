@@ -1,0 +1,4 @@
+-r requirements.txt
+SpeechRecognition==3.14.3
+PyAudio==0.2.14
+faster-whisper==1.2.1
