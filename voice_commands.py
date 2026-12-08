@@ -20,6 +20,7 @@ class Command:
 def parse_command(text):
     """Recognize supported voice commands."""
 
+    # Clean up the spoken text before checking for a command.
     text = re.sub(r'[^a-z ]', ' ', text.lower())
     text = ' '.join(text.split())
 
@@ -32,6 +33,7 @@ def parse_command(text):
     if text.endswith(' please'):
         text = text[:-7]
 
+    # Match different ways of saying the same command.
     phrases = {
         'highlight mode': Command('tool', 'highlight'),
         'highlighter mode': Command('tool', 'highlight'),
@@ -70,6 +72,7 @@ def parse_command(text):
     if text in COLOR_NAMES:
         return Command('color', text)
 
+    # Check for color commands.
     match = re.fullmatch(
         r'(?:change (?:the )?(?:color|colour) to|'
         r'(?:color|colour)|'
@@ -112,6 +115,7 @@ class ToolControl:
 
         expired = self.expire(now)
 
+        # Ask for confirmation before clearing the canvas.
         if command.action == 'clear':
 
             self.clear_requested_at = now
@@ -124,6 +128,7 @@ class ToolControl:
 
         if command.action == 'confirm':
 
+            # Ignore confirmations recorded before the clear request.
             fresh = captured_at is None or (
                 self.clear_requested_at is not None
                 and captured_at >= self.clear_requested_at
@@ -174,6 +179,7 @@ class ToolControl:
         if self.tool is None:
             return gesture
 
+        # Keep the voice-selected tool while drawing with gestures.
         if gesture in ('draw', 'highlight'):
             return self.tool
 
@@ -201,6 +207,7 @@ class VoiceListener:
         self.microphone_index = microphone_index
         self.language = language
 
+        # Pass voice updates to the main program.
         self.events = Queue(maxsize=32)
 
         self._stop = Event()
@@ -234,6 +241,7 @@ class VoiceListener:
 
         self._enabled = True
 
+        # Run voice recognition without blocking hand tracking.
         self._thread = Thread(
             target=self._run,
             name='voice-listener',
@@ -277,6 +285,7 @@ class VoiceListener:
             now
         )
 
+        # Drop the oldest update if the queue is full.
         if self.events.full():
 
             try:
@@ -337,6 +346,7 @@ class VoiceListener:
                     'Calibrating microphone - keep quiet'
                 )
 
+                # Adjust the microphone for background noise.
                 recognizer.adjust_for_ambient_noise(
                     source,
                     duration=1
@@ -372,6 +382,7 @@ class VoiceListener:
                         audio.sample_rate * audio.sample_width
                     )
 
+                    # Record when the spoken command began.
                     captured_at = time.monotonic() - duration
 
                     if self._stop.is_set():
@@ -487,6 +498,7 @@ if __name__ == '__main__':
 
     args = parser.parse_args()
 
+    # List available microphone devices when requested.
     if args.list_microphones:
 
         try:
@@ -506,3 +518,5 @@ if __name__ == '__main__':
     else:
 
         parser.print_help()
+
+

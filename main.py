@@ -19,12 +19,14 @@ from hand_tracking import HandTracking
 from gestures import GestureRecognition, ClearHold, _thumb_index_frame
 from movable import ObjectDrawing, PinchMove
 from voice_commands import VoiceListener, ToolControl, parse_command
+# Canvas size, drawing boundaries, and available pen colors.
 WIDTH, HEIGHT = 1280, 720
 TOP, BOTTOM = 85, 670
 WINDOW = 'Gesture Painting'
 COLORS = [('White', (255, 255, 255)), ('Green', (80, 255, 80)),
           ('Blue', (255, 170, 60)), ('Pink', (200, 80, 255))]
 
+# Settings for the different smoothing levels.
 SMOOTHING_LEVELS = [
     (3.0, 0.010, 0.0),
     (2.0, 0.008, 0.0),
@@ -38,13 +40,16 @@ SMOOTHING_LEVELS = [
 ]
 DEFAULT_SMOOTHING = 0
 
+# Handles PDF and image backgrounds for the canvas.
 class DocumentCanvas:
     """Immutable PDF/image background, independent of the annotation layers."""
 
+    # Load a PDF or image without changing the original file.
     def __init__(self, path):
         self.path = Path(path)
         self.pdf = None
         self.image = None
+        # Check whether the selected file is a PDF or an image.
         if self.path.suffix.lower() == '.pdf':
             try:
                 import pypdfium2 as pdfium
@@ -63,6 +68,7 @@ class DocumentCanvas:
                 self.image = white.convert('RGB')
             self.count = 1
 
+    # Resize and center the selected page on the canvas.
     def background(self, index):
         if not 0 <= index < self.count:
             raise IndexError('Page out of range')
@@ -80,6 +86,7 @@ class DocumentCanvas:
                 page.close()
         else:
             image = self.image.copy()
+        # Fit the image inside the drawing area.
         scale = min(max_w / image.width, max_h / image.height)
         image = image.resize((max(1, min(max_w, round(image.width * scale))),
                               max(1, min(max_h, round(image.height * scale)))),
@@ -91,18 +98,21 @@ class DocumentCanvas:
             np.asarray(image), cv2.COLOR_RGB2BGR)
         return frame
 
+    # Close the PDF when it is no longer needed.
     def close(self):
         if self.pdf is not None:
             self.pdf.close()
             self.pdf = None
 
 
+# Handles text boxes, including moving, resizing, and displaying text.
 class TextBox:
     HANDLE = 18
     MIN_W = 90
     MIN_H = 50
     PADDING = 8
 
+    # Set the starting position, size, color, and text.
     def __init__(self, x, y, w, h, color=(255, 255, 255), text=''):
         self.x = int(x)
         self.y = int(y)
@@ -112,17 +122,21 @@ class TextBox:
         self.text = text
         self.editing = False
 
+    # Return the position and size of the text box.
     @property
     def rect(self):
         return self.x, self.y, self.w, self.h
+    # Keep the text box inside the drawing area.
     def clamp(self):
         self.w = min(WIDTH - 1, max(self.MIN_W, self.w))
         self.h = min(BOTTOM - TOP, max(self.MIN_H, self.h))
         self.x = max(0, min(WIDTH - 1 - self.w, self.x))
         self.y = max(TOP, min(BOTTOM - self.h, self.y))
 
+    # Check if a point is inside the text box.
     def contains(self, x, y):
         return self.x <= x <= self.x + self.w and self.y <= y <= self.y + self.h
+    # Check if the mouse is near a resize corner.
     def handle_at(self, x, y):
         handles = {
             'nw': (self.x, self.y),
@@ -134,10 +148,12 @@ class TextBox:
             if abs(x - hx) <= self.HANDLE and abs(y - hy) <= self.HANDLE:
                 return name
         return None
+    # Move the text box by the given distance.
     def move_by(self, dx, dy):
         self.x += int(dx)
         self.y += int(dy)
         self.clamp()
+    # Resize the text box using the selected corner.
     def resize_from(self, handle, x, y):
         left, top = self.x, self.y
         right, bottom = self.x + self.w, self.y + self.h
@@ -152,6 +168,7 @@ class TextBox:
         self.x, self.y = left, top
         self.w, self.h = right - left, bottom - top
         self.clamp()
+    # Wrap the text so it fits inside the box.
     def _wrap_lines(self, blink=False):
         text = self.text + ('|' if blink else '')
         if not text:
@@ -173,6 +190,7 @@ class TextBox:
         if current or text.endswith('\n'):
             lines.append(current)
         return lines
+    # Draw the text box, its text, and any editing controls.
     def draw(self, image, active=False, blink=False, controls=True):
         border = (0, 220, 255) if active else self.color
         thickness = 2 if active else 1
@@ -197,6 +215,7 @@ class TextBox:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, self.color, 1, cv2.LINE_AA)
             y += line_height
 
+# Measures how shaky the recent drawing points are.
 def wobble(points):
     pts = list(points)[-30:]
     if len(pts) < 3:
@@ -207,14 +226,18 @@ def wobble(points):
     return total / (len(pts) - 2)
 
 
+# Draws the tracking trail for debugging.
 def draw_trail(display, trail, color, thickness):
     pts = [(int(x), int(y)) for x, y in trail]
     for a, b in zip(pts, pts[1:]):
         cv2.line(display, a, b, color, thickness, cv2.LINE_AA)
 
+# Connects the webcam, gestures, drawing tools, and user interface.
 class GesturePainting:
+    # Set up the starting settings for the painting app.
     def __init__(self, camera_index=1, voice=False, microphone_index=None, language='en-US'):
         self.camera_index = camera_index
+        # Set up the drawing board and gesture tools.
         self.board = ObjectDrawing(WIDTH, HEIGHT)
         self.pinch = PinchMove(WIDTH, HEIGHT, TOP, BOTTOM)
         self.recognizer = GestureRecognition(history_size=5, aspect=WIDTH / HEIGHT)
@@ -233,11 +256,13 @@ class GesturePainting:
         self.fps = 0.0
         self.last_frame = time.monotonic()
         self.debug = False
+        # Store recent tracking points for the debug view.
         self.raw_trail = deque(maxlen=90)
         self.pen_trail = deque(maxlen=90)
         self.times = [0.0, 0.0, 0.0]
         self.smoothing = DEFAULT_SMOOTHING
         self.cursor_position = None
+        # Keep track of text boxes and mouse editing.
         self.textboxes = []
         self.active_textbox = None
         self.drag_mode = None
@@ -248,9 +273,11 @@ class GesturePainting:
         self.editor_item = None
         self.scale = 1.0
         self.latest = None
+        # Share camera frames safely between threads.
         self.frame_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.camera_error = None
+        # Set up optional voice commands.
         self.control = ToolControl()
         self.voice = VoiceListener(microphone_index, language)
         self.voice_at_start = voice
@@ -258,6 +285,7 @@ class GesturePainting:
         self.voice_notice = ''
         self.last_heard = ''
         self.voice_label = None
+        # Keep track of the current document and its pages.
         self.document = None
         self.document_page = 0
         self.document_background = None
@@ -275,6 +303,7 @@ class GesturePainting:
         self.status_mode = 'pause'
         self.status_progress = 0.0
         self.apply_smoothing()
+    # Apply the selected smoothing level to the drawing board.
     def apply_smoothing(self):
         min_cutoff, beta, string = SMOOTHING_LEVELS[self.smoothing]
         self.board.direct_tracking = self.smoothing == 0
@@ -282,13 +311,16 @@ class GesturePainting:
         self.board.BETA = beta
         self.board.STRING_LENGTH = string
 
+    # Show a message for three seconds.
     def notify(self, message):
         self.message, self.message_until = message, time.monotonic() + 3
+    # Finish the current stroke and clear its tracking trails.
     def reset_voice_stroke(self):
         self.board.stop()
         self.raw_trail.clear()
         self.pen_trail.clear()
 
+    # Turn voice commands on or off.
     def toggle_voice(self):
         if self.voice.enabled:
             self.voice.stop()
@@ -306,6 +338,7 @@ class GesturePainting:
             self.voice_status = 'Microphone stopping - try V again'
         self.update_voice_status()
 
+    # Update the voice status and clear confirmation message.
     def update_voice_status(self):
         tool = self.control.tool or 'gestures'
         line = f'Voice: {self.voice_status} | Tool: {tool} | V: voice | G: gestures'
@@ -319,6 +352,7 @@ class GesturePainting:
         if self.voice_label is not None:
             self.voice_label.configure(text=line + '\n' + detail)
 
+    # Check for new voice commands and apply them to the app.
     def voice_tick(self):
         if self.stop_event.is_set():
             return
@@ -330,6 +364,7 @@ class GesturePainting:
         if self.control.expire(now):
             self.voice_notice = 'Clear cancelled: timed out'
             self.notify(self.voice_notice)
+        # Process microphone updates and recognized speech.
         for event in self.voice.poll():
             if event.kind == 'status':
                 if self.voice.enabled:
@@ -348,6 +383,7 @@ class GesturePainting:
                 now = time.monotonic()
                 if event.captured_at < self.document_voice_cutoff:
                     continue
+                # Ignore voice commands that are too old.
                 if now - event.completed_at > 5 or now - event.captured_at > 15:
                     self.voice_notice = 'Voice response expired - repeat command'
                     continue
@@ -364,6 +400,7 @@ class GesturePainting:
                 self.reset_voice_stroke()
                 self.pinch.reset()
                 message, clear = self.control.apply(command, now, event.captured_at)
+                # Apply the requested pen color.
                 if command.action == 'color':
                     self.color_index = next(i for i, (name, _) in enumerate(COLORS)
                                             if name.lower() == command.value)
@@ -372,6 +409,7 @@ class GesturePainting:
                         self.active_textbox.color = self.board.color
                 if self.control.pending_clear:
                     self.clear_hold.update(False, now)
+                # Clear the board and text boxes after confirmation.
                 if clear:
                     self.pinch.reset()
                     self.board.clearCanvas()
@@ -385,6 +423,7 @@ class GesturePainting:
         self.update_voice_status()
         self.root.after(60, self.voice_tick)
 
+    # Open the webcam and set up hand tracking and background blur.
     def start_webcam(self):
         self.camera = cv2.VideoCapture(self.camera_index)
         if not self.camera.isOpened():
@@ -396,13 +435,16 @@ class GesturePainting:
         self.tracker = HandTracking(max_hands=2, detection_confidence=.7, tracking_confidence=.6)
         import mediapipe as mp
         self.segmenter = mp.solutions.selfie_segmentation.SelfieSegmentation(model_selection=1)
+    # Select a text box and stop editing the previous one.
     def set_active_textbox(self, box):
         if self.active_textbox and self.active_textbox is not box:
             self.active_textbox.editing = False
         self.active_textbox = box
 
+    # Check if the user is currently editing a text box.
     def text_editing(self):
         return self.active_textbox is not None and self.active_textbox.editing
+    # Change the pen color when the user holds over a color box.
     def select_color(self, point, mode, now):
         x, y = point
         target = (x - 650) // 130 if 650 <= x < 1170 and 10 <= y <= 65 and mode == 'draw' else None
@@ -413,6 +455,7 @@ class GesturePainting:
             self.board.color = COLORS[self.color_index][1]
             self.hover_fired = True
         return target
+    # Create a text box from the two-hand frame gesture.
     def create_textbox_from_rect(self, rect):
         left, top, right, bottom = rect
         if self.document is not None:
@@ -434,10 +477,12 @@ class GesturePainting:
         self.textboxes.append(box)
         self.set_active_textbox(box)
         self.notify('Text box created - drag corners to resize, click to type')
+    # Draw all text boxes and update the blinking cursor.
     def draw_textboxes(self, display, now):
         blink = int(now * 2) % 2 == 0
         for box in self.textboxes:
             box.draw(display, active=(box is self.active_textbox), blink=blink)
+    # Save the current drawing as a PNG file.
     def save_snapshot(self, display):
         folder = Path(__file__).resolve().parent / 'saved_drawings'
         folder.mkdir(exist_ok=True)
@@ -445,6 +490,7 @@ class GesturePainting:
         if not cv2.imwrite(str(path), display):
             raise OSError('Could not save drawing')
         return path
+    # Handle typing and editing keys in a text box.
     def handle_textbox_key(self, key):
         box = self.active_textbox
         if box is None or not box.editing:
@@ -470,6 +516,7 @@ class GesturePainting:
             box.text += chr(key)
             return True
         return False
+    # Handle clicking, moving, and resizing text boxes.
     def on_mouse(self, event, x, y, flags, param):
         # A click edits; a drag moves; a corner drag resizes.
         if event == cv2.EVENT_LBUTTONDBLCLK:
@@ -512,6 +559,7 @@ class GesturePainting:
             if event == cv2.EVENT_LBUTTONUP:
                 self.drag_mode = None
                 self.drag_start = None
+    # Read camera frames and track hands on a separate thread.
     def camera_worker(self):
         try:
             self.start_webcam()
@@ -523,9 +571,11 @@ class GesturePainting:
                     if self.stop_event.wait(.15):
                         break
                     continue
+                # Mirror the camera so movement feels natural.
                 frame = cv2.flip(frame, 1)
                 t1 = time.perf_counter()
                 hands = self.tracker.detectHand(frame)
+                # Blur the background while keeping the person visible.
                 if self.blur_on:
                     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                     mask = self.segmenter.process(rgb).segmentation_mask
@@ -534,18 +584,21 @@ class GesturePainting:
                         frame = np.where((mask > .6)[:, :, None], frame, blurred)
                 frame = cv2.resize(frame, (WIDTH, HEIGHT))
                 t2 = time.perf_counter()
+                # Pass the latest frame to the main interface.
                 with self.frame_lock:
                     self.latest = (frame, hands, t0, t1, t2)
                     self.camera_error = None
         except Exception as exc:
             self.camera_error = str(exc)
         finally:
+            # Release camera and tracking resources when finished.
             if self.segmenter is not None:
                 self.segmenter.close()
             if self.tracker is not None:
                 self.tracker.close()
             if self.camera is not None:
                 self.camera.release()
+    # Pause drawing and voice actions while working with files.
     @contextmanager
     def document_operation(self):
         """Pause UI drawing and discard voice commands during file operations."""
@@ -573,6 +626,7 @@ class GesturePainting:
             self.update_document_toolbar()
             self.update_voice_status()
 
+    # Update the document buttons and page information.
     def update_document_toolbar(self):
         if self.document_label is None:
             return
@@ -586,14 +640,17 @@ class GesturePainting:
         self.export_doc_button.configure(state='normal' if active else 'disabled')
         self.update_zoom_toolbar()
 
+    # Keep the current pen settings for later use.
     def pen_settings(self):
         return self.color_index, self.board.brush_size, self.board.auto_shapes
 
+    # Restore the pen settings after switching pages or boards.
     def restore_pen_settings(self, settings):
         self.color_index, self.board.brush_size, self.board.auto_shapes = settings
         self.board.color = COLORS[self.color_index][1]
         self.apply_smoothing()
 
+    # Reset the document view and display the current page.
     def refresh_document(self):
         self.zoom = 1.0
         self.view_x, self.view_y = 0.0, float(TOP)
@@ -606,6 +663,7 @@ class GesturePainting:
         self.update_zoom_toolbar()
         self.show_display()
 
+    # Open a PDF or image while keeping the original whiteboard.
     def open_document(self):
         if self.document_busy or self.control.pending_clear:
             return
@@ -618,6 +676,7 @@ class GesturePainting:
             if self.document and not messagebox.askyesno('Replace document',
                     'Replace the current document? Export first if you want to keep its annotations.', parent=self.root):
                 return
+            # Load the document before replacing the current board.
             candidate = None
             try:
                 candidate = DocumentCanvas(path)
@@ -629,6 +688,7 @@ class GesturePainting:
                 messagebox.showerror('Cannot open document', str(exc), parent=self.root)
                 return
             settings = self.pen_settings()
+            # Store the whiteboard so it can be restored later.
             if self.document is None:
                 self.whiteboard_state = (self.board, self.textboxes, settings)
             else:
@@ -645,6 +705,7 @@ class GesturePainting:
             self.refresh_document()
             self.notify('Document opened - annotate with gestures or voice')
 
+    # Switch pages and keep the drawings for each page.
     def change_document_page(self, step):
         if self.document_busy or self.document is None or self.control.pending_clear:
             return
@@ -654,6 +715,7 @@ class GesturePainting:
         with self.document_operation():
             try:
                 background = self.document.background(index)
+                # Create a separate drawing board for a new page.
                 if index not in self.document_pages:
                     self.document_pages[index] = (ObjectDrawing(WIDTH, HEIGHT), [])
             except Exception as exc:
@@ -666,6 +728,7 @@ class GesturePainting:
             self.restore_pen_settings(settings)
             self.refresh_document()
 
+    # Close the document and return to the original whiteboard.
     def close_document(self):
         if self.document_busy or self.document is None or self.control.pending_clear:
             return
@@ -684,6 +747,7 @@ class GesturePainting:
             self.refresh_document()
             self.notify('Whiteboard restored')
 
+    # Save all pages and their annotations as a new PDF.
     def export_document(self):
         if self.document_busy or self.document is None or self.control.pending_clear:
             return
@@ -698,6 +762,7 @@ class GesturePainting:
                 return
             pages = []
             try:
+                # Combine each document page with its drawings and text.
                 for index in range(self.document.count):
                     image = self.document.background(index)
                     if index in self.document_pages:
@@ -718,6 +783,7 @@ class GesturePainting:
             self.notify('Exported: ' + Path(path).name)
             messagebox.showinfo('Export complete', 'Annotated PDF saved.', parent=self.root)
 
+    # Create the main window, buttons, canvas, and event bindings.
     def build_ui(self):
         self.root = tk.Tk()
         self.root.title(WINDOW)
@@ -725,6 +791,7 @@ class GesturePainting:
                          (self.root.winfo_screenheight()-245)/HEIGHT)
         self.view_width = int(WIDTH*self.scale)
         self.view_height = int(HEIGHT*self.scale)
+        # Create the document controls.
         toolbar = tk.Frame(self.root)
         toolbar.pack(fill='x')
         tk.Button(toolbar, text='Open PDF / Image', command=self.open_document).pack(side='left')
@@ -738,6 +805,7 @@ class GesturePainting:
         self.export_doc_button.pack(side='left')
         self.document_label = tk.Label(toolbar, text='Whiteboard', anchor='w')
         self.document_label.pack(side='left', fill='x', expand=True, padx=4)
+        # Create the zoom and pan controls.
         zoom_toolbar = tk.Frame(self.root)
         zoom_toolbar.pack(fill='x')
         self.zoom_out_button = tk.Button(zoom_toolbar, text='−', width=3,
@@ -754,6 +822,7 @@ class GesturePainting:
         self.pan_button.pack(side='left')
         tk.Label(zoom_toolbar, text='Pan: click and drag; turn off to annotate').pack(side='left', padx=6)
         self.update_document_toolbar()
+        # Create the canvas and webcam preview area.
         self.canvas_area = tk.Frame(self.root, bg='#202020')
         self.canvas_area.pack(fill='x')
         self.canvas = tk.Canvas(self.canvas_area, width=self.view_width, height=self.view_height,
@@ -778,6 +847,7 @@ class GesturePainting:
         self.update_voice_status()
         self.root.resizable(False, False)
         self.image_item = self.canvas.create_image(0, 0, anchor='nw')
+        # Connect mouse and keyboard events.
         self.canvas.bind('<ButtonPress-1>', self.mouse_down)
         self.canvas.bind('<B1-Motion>', self.mouse_drag)
         self.canvas.bind('<ButtonRelease-1>', self.mouse_up)
@@ -788,6 +858,7 @@ class GesturePainting:
         self.clean_display = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
         self.background = None
         self.show_display()
+    # Make room for the webcam preview beside the document.
     def layout_document_preview(self):
         """Keep the live camera beside documents without covering annotations."""
         active = self.document is not None
@@ -806,6 +877,7 @@ class GesturePainting:
             self.preview_photo = None
             self.preview_info.configure(text='Waiting for camera...')
 
+    # Update the webcam preview and hand count.
     def update_document_preview(self, frame, hands):
         preview = cv2.resize(frame, (self.preview_width, self.preview_height))
         rgb = cv2.cvtColor(preview, cv2.COLOR_BGR2RGB)
@@ -814,6 +886,7 @@ class GesturePainting:
         l_count = sum(_thumb_index_frame(h, WIDTH / HEIGHT) for h in hands)
         self.preview_info.configure(text=f'Hands: {len(hands)} | L poses: {l_count}/2')
 
+    # Update the zoom percentage and available controls.
     def update_zoom_toolbar(self):
         if not hasattr(self, 'zoom_label'):
             return
@@ -828,20 +901,24 @@ class GesturePainting:
         if hasattr(self, 'canvas'):
             self.canvas.configure(cursor='fleur' if self.pan_mode else '')
 
+    # Keep the zoomed view inside the document.
     def clamp_view(self):
         self.view_x = max(0.0, min(WIDTH - WIDTH / self.zoom, self.view_x))
         self.view_y = max(float(TOP), min(BOTTOM - (BOTTOM - TOP) / self.zoom, self.view_y))
 
+    # Convert screen coordinates to drawing board coordinates.
     def screen_to_board(self, x, y):
         if self.document is None:
             return x, y
         return self.view_x + x / self.zoom, self.view_y + (y - TOP) / self.zoom
 
+    # Convert drawing board coordinates back to screen coordinates.
     def board_to_screen(self, x, y):
         if self.document is None:
             return x, y
         return (x - self.view_x) * self.zoom, TOP + (y - self.view_y) * self.zoom
 
+    # Finish any active edits before changing the document view.
     def prepare_view_change(self):
         self.finish_edit()
         self.reset_voice_stroke()
@@ -857,6 +934,7 @@ class GesturePainting:
         self.clean_display[:TOP] = previous[:TOP]
         self.clean_display[BOTTOM:] = previous[BOTTOM:]
 
+    # Zoom in or out while keeping the view centered.
     def change_zoom(self, step):
         if self.document is None or self.document_busy or self.control.pending_clear:
             return
@@ -875,6 +953,7 @@ class GesturePainting:
         self.show_display()
         self.canvas.focus_set()
 
+    # Return the document to its original zoom level.
     def fit_page(self):
         if self.document is None or self.document_busy or self.control.pending_clear:
             return
@@ -886,6 +965,7 @@ class GesturePainting:
         self.show_display()
         self.canvas.focus_set()
 
+    # Turn mouse panning on or off.
     def toggle_pan(self):
         if (self.document is None or self.zoom <= 1.0 or self.document_busy
                 or self.control.pending_clear):
@@ -898,6 +978,7 @@ class GesturePainting:
         self.show_display()
         self.canvas.focus_set()
 
+    # Magnify the drawing area without changing the original artwork.
     def zoom_display(self, display):
         if self.document is None or self.zoom == 1.0:
             return display
@@ -911,6 +992,7 @@ class GesturePainting:
             borderMode=cv2.BORDER_REPLICATE)
         return display
 
+    # Adjust hand coordinates to match the zoomed document.
     def hands_in_document(self, hands):
         # PinchMove uses normalized coordinates. An equal scale on both axes
         # preserves its palm-to-pinch distance ratio and finger ordering.
@@ -926,6 +1008,7 @@ class GesturePainting:
             result.append(SimpleNamespace(landmark=landmarks))
         return result
 
+    # Display the current canvas, text boxes, and selection controls.
     def show_display(self):
         display = self.clean_display.copy()
         self.draw_textboxes(display, time.monotonic())
@@ -938,6 +1021,7 @@ class GesturePainting:
             rgb = cv2.resize(rgb, (self.view_width, self.view_height))
         self.photo = ImageTk.PhotoImage(Image.fromarray(rgb), master=self.root)
         self.canvas.itemconfigure(self.image_item, image=self.photo)
+    # Convert the mouse position to the correct canvas position.
     def mouse_point(self, event):
         x, y = event.x/self.scale, event.y/self.scale
         if self.document is not None:
@@ -946,6 +1030,7 @@ class GesturePainting:
         x, y = self.screen_to_board(x, y)
         return round(x), round(y)
 
+    # Start a mouse selection or pan.
     def mouse_down(self, event):
         if self.document_busy or self.control.pending_clear:
             return 'break'
@@ -961,9 +1046,11 @@ class GesturePainting:
         self.on_mouse(cv2.EVENT_LBUTTONDOWN, x, y, 0, None)
         self.show_display()
         return 'break'
+    # Move a text box, resize it, or pan the document.
     def mouse_drag(self, event):
         if self.document_busy or self.control.pending_clear:
             return 'break'
+        # Move the visible document area while panning.
         if self.pan_mode:
             if self.pan_start is not None:
                 x0, y0, left, top = self.pan_start
@@ -977,6 +1064,7 @@ class GesturePainting:
         self.show_display()
         return 'break'
 
+    # Finish dragging and open the text editor if needed.
     def mouse_up(self, event):
         if self.document_busy or self.control.pending_clear:
             return 'break'
@@ -989,6 +1077,7 @@ class GesturePainting:
             self.begin_edit()
         self.show_display()
         return 'break'
+    # Open the text editor inside the selected text box.
     def begin_edit(self):
         box = self.active_textbox
         if box is None or self.editor is not None:
@@ -1019,9 +1108,11 @@ class GesturePainting:
         self.editor.bind('<FocusOut>', self.finish_edit_event)
         self.editor.focus_set()
         self.root.after_idle(lambda: self.editor.focus_force() if self.editor else None)
+    # Finish text editing when an editing event occurs.
     def finish_edit_event(self, event=None):
         self.finish_edit()
         return 'break'
+    # Save the typed text and close the editor.
     def finish_edit(self):
         if self.editor is not None:
             editor, self.editor = self.editor, None
@@ -1034,6 +1125,7 @@ class GesturePainting:
             self.canvas.focus_set()
         elif self.active_textbox is not None:
             self.active_textbox.editing = False
+    # Start the application in webcam mode or demo mode.
     def run(self, demo=False):
         self.build_ui()
         if demo:
@@ -1051,6 +1143,7 @@ class GesturePainting:
             self.toggle_voice()
         self.root.after(60, self.voice_tick)
         self.root.mainloop()
+    # Process each webcam frame and update the drawing and display.
     def tick(self):
         if self.stop_event.is_set():
             return
@@ -1059,6 +1152,7 @@ class GesturePainting:
             return
         with self.frame_lock:
             packet, self.latest = self.latest, None
+        # Handle missing frames or camera errors.
         if packet is None:
             if self.pinch.last is not None and time.monotonic()-self.pinch.last > .4:
                 self.pinch.reset()
@@ -1077,10 +1171,12 @@ class GesturePainting:
             return
         frame, hands, t0, t1, t2 = packet
         now = time.monotonic()
+        # Detect the hand gesture and choose the current tool.
         gesture = self.recognizer.recognizeGestures(hands, now)
         mode = self.control.resolve(gesture, hand_present=bool(hands))
         if self.pan_mode:
             mode = 'pause'
+        # Check whether a pinch gesture is moving an object.
         pinch_hands = self.hands_in_document(hands)
         pinch_in_view = (self.document is None or not hands or
                          TOP <= hands[0].landmark[8].y * HEIGHT < BOTTOM)
@@ -1093,6 +1189,7 @@ class GesturePainting:
             mode = 'move'
             if self.pinch.grabbed and self.pinch.target in self.textboxes:
                 self.set_active_textbox(self.pinch.target)
+        # Apply a color chosen using the thumbs-up gesture.
         choice = self.recognizer.color_choice if not self.text_editing() and self.drag_mode is None else None
         if choice is not None and not self.control.pending_clear and not self.pan_mode:
             self.board.stop()
@@ -1101,12 +1198,14 @@ class GesturePainting:
             if self.active_textbox is not None:
                 self.active_textbox.color = COLORS[choice][1]
             self.notify('Color selected: ' + COLORS[choice][0])
+        # Create a text box when the frame gesture is completed.
         if (self.recognizer.textbox_request is not None and not self.text_editing()
                 and self.drag_mode is None and not self.control.pending_clear and not self.pan_mode):
             self.board.stop()
             self.create_textbox_from_rect(self.recognizer.textbox_request)
         self.fps = 0.9 * self.fps + 0.1 / max(now - self.last_frame, 1e-6)
         self.last_frame = now
+        # Check whether both hands have been held up long enough to clear.
         clear, progress = self.clear_hold.update(mode == 'clear' and not self.text_editing() and self.drag_mode is None, now)
         if clear:
             self.pinch.reset()
@@ -1115,10 +1214,12 @@ class GesturePainting:
             self.active_textbox = None
             self.control.cancel()
             self.notify('Board cleared - lower hands to continue')
+        # Find the drawing cursor using the main hand.
         primary = self.recognizer.primary
         point = None
         if hands and primary is not None:
             p = primary.landmark
+            # Use the palm for gesture erasing and the fingertip otherwise.
             if mode == 'erase' and gesture == 'erase':
                 x = sum(p[i].x for i in (0, 5, 9, 13, 17)) / 5
                 y = sum(p[i].y for i in (0, 5, 9, 13, 17)) / 5
@@ -1135,6 +1236,7 @@ class GesturePainting:
                 point = (max(0, min(WIDTH-1, int(px))), max(0, min(HEIGHT-1, int(py))))
         else:
             self.hover_target = None
+        # Only draw when the user is not editing, panning, or confirming a clear.
         draw_allowed = (not self.text_editing() and self.drag_mode is None
                         and not self.control.pending_clear and not self.pan_mode)
         if point and TOP <= point[1] < BOTTOM and mode in ('draw', 'highlight', 'erase') and draw_allowed:
@@ -1146,6 +1248,7 @@ class GesturePainting:
             self.board.stop()
             self.raw_trail.clear()
             self.pen_trail.clear()
+        # Choose the document, webcam, or black canvas background.
         background = (self.document_background if self.document is not None
                       else frame if self.webcam_background else None)
         self.background = background
@@ -1157,6 +1260,7 @@ class GesturePainting:
         cv2.putText(display, label, (15, 30), 0, 0.7, (255, 255, 255), 2)
         cv2.putText(display, f'Brush: {self.board.brush_size} | {COLORS[self.color_index][0]} | Smoothing {self.smoothing}/{len(SMOOTHING_LEVELS) - 1}',
                     (15, 60), 0, 0.5, (200, 200, 200), 1)
+        # Draw the color selection boxes.
         for i, (name, color) in enumerate(COLORS):
             left = 650 + i * 130
             cv2.rectangle(display, (left, 10), (left + 120, 65), color, 2 if i != self.color_index else 4)
@@ -1170,6 +1274,7 @@ class GesturePainting:
             l_count = sum(_thumb_index_frame(h, WIDTH / HEIGHT) for h in hands)
             cv2.putText(display, f'Hands: {len(hands)} | L poses: {l_count}/2',
                         (WIDTH-238, TOP+152), 0, .48, (0,220,255), 1)
+        # Update the drawing cursor position.
         if point:
             if self.board.previous is not None:
                 self.cursor_position = self.board.previous
@@ -1195,9 +1300,11 @@ class GesturePainting:
         self.clean_display = display
         self.show_display()
         t3 = time.perf_counter()
+        # Track how long camera capture, hand tracking, and drawing take.
         sample = ((t1-t0)*1000, (t2-t1)*1000, (t3-t2)*1000)
         self.times = [0.9*old+0.1*new for old,new in zip(self.times,sample)]
         self.root.after(1, self.tick)
+    # Show gesture progress and optional debug information.
     def draw_status_overlay(self, display, mode, progress, now):
         if self.debug:
             cam_ms, track_ms, draw_ms = self.times
@@ -1245,6 +1352,7 @@ class GesturePainting:
             cv2.putText(display, 'PAN: drag with mouse; turn Pan off to annotate',
                         (20, 110), 0, .55, (0, 220, 255), 2)
 
+    # Handle the keyboard shortcuts for the application.
     def native_key(self, event):
         if self.document_busy:
             return 'break'
@@ -1310,6 +1418,7 @@ class GesturePainting:
             self.board.brush_size = max(2, min(25, self.board.brush_size + (-1 if key == ord('-') else 1)))
         self.show_display()
         return 'break'
+    # Close the app and stop its background work.
     def close_program(self):
         if self.document_busy:
             return
@@ -1325,6 +1434,7 @@ class GesturePainting:
             self.root.destroy()
 
 
+# Read the terminal arguments and start the program.
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--camera', type=int, default=0)
